@@ -7,6 +7,7 @@ import streamlit as st
 from core import db, tutor
 from core.config import UPLOAD_DIR
 from core.llm import tts
+from core.mathtext import plain, to_markdown
 from core.vision import check_page, to_jpeg
 from views.common import badge, esc, goto, md, page_head, section, show_error, steps
 
@@ -122,6 +123,24 @@ def _save_image(user, data: bytes) -> str:
     return str(path)
 
 
+def _show_problem(prob, key):
+    st.markdown(to_markdown(f"{prob.get('no', '')}. {prob.get('question', '')}".replace(". ", "\\. ", 1)))
+    if prob.get("passage"):
+        with st.container(key=f"passage_q_{key}"):
+            st.markdown(to_markdown(prob["passage"]))
+    choices = [f"{tutor.CIRCLED[i] if i < 8 else i + 1} {c}" for i, c in enumerate(prob.get("choices", []))]
+    for row in range(0, len(choices), 2):
+        for col, text in zip(st.columns(2), choices[row:row + 2]):
+            col.markdown(to_markdown(text))
+
+
+def _show_solution(sol, key):
+    st.markdown("\n".join(f"{n}. {to_markdown(x)}" for n, x in enumerate(sol.get("steps", []), start=1)))
+    if sol.get("explanation"):
+        with st.container(key=f"passage_s_{key}"):
+            st.markdown("**해설** · " + to_markdown(sol["explanation"]))
+
+
 def _select_problem(i):
     st.session_state["prob_idx"] = i
 
@@ -153,11 +172,8 @@ def page_solve(user):
             section("인식된 문제 · 원문과 같은지 확인해 주세요", small=True)
             with st.popover("사진 원본 보기"):
                 st.image(pages[pi]["data"], width="stretch")
-        passage = f'<div class="passage">{esc(prob["passage"])}</div>' if prob.get("passage") else ""
-        choices = "".join(f'<div class="choice">{tutor.CIRCLED[i] if i < 8 else i + 1} {esc(c)}</div>'
-                          for i, c in enumerate(prob.get("choices", [])))
-        md(f'<div class="problem"><div class="question">{esc(prob.get("no", ""))}. {esc(prob.get("question", ""))}</div>'
-           f'{passage}<div class="choices">{choices}</div></div>')
+        with st.container(key="problem_box"):
+            _show_problem(prob, key)
         c1, c2 = st.columns(2)
         if key not in sols:
             if c1.button("맞아요, 풀어 주세요", type="primary", width="stretch"):
@@ -183,9 +199,11 @@ def page_solve(user):
     with st.container(key="card_solution"):
         c1, c2 = st.columns([3, 1], vertical_alignment="center")
         label = tutor.answer_label(prob, sol)
-        c1.markdown(f'<div class="answer"><span class="muted">정답</span>'
-                    f'<span class="answer-chip {"long" if len(label) > 3 else ""}">{esc(label)}</span></div>',
-                    unsafe_allow_html=True)
+        if len(label) <= 3:
+            c1.markdown(f'<div class="answer"><span class="muted">정답</span><span class="answer-chip">{esc(label)}</span></div>',
+                        unsafe_allow_html=True)
+        else:
+            c1.markdown("**정답** · " + to_markdown(label))
         if sol.get("confidence") == "low":
             c1.markdown(badge("AI 확신 낮음 · 선생님께 확인해 보세요", "warn"), unsafe_allow_html=True)
         if c2.button("해설 듣기", icon=":material/volume_up:", width="stretch"):
@@ -195,17 +213,15 @@ def page_solve(user):
             except Exception as e:
                 show_error(e)
         if entry.get("audio"):
-            st.audio(entry["audio"], format="audio/mp3")
+            st.audio(entry["audio"], format="audio/wav" if entry["audio"][:4] == b"RIFF" else "audio/mp3")
         section("풀이 과정", small=True)
-        st.markdown("\n".join(f"{n}. {s}" for n, s in enumerate(sol.get("steps", []), start=1)))
-        st.markdown(f'<div class="passage"><b>해설</b> · {esc(sol.get("explanation", ""))}</div>',
-                    unsafe_allow_html=True)
+        _show_solution(sol, key)
 
     with st.container(key="card_ask"):
         section("더 물어보기", small=True)
         for n, m in enumerate(entry["chat"]):
             with st.container(key=f"bubble_{'user' if m['role'] == 'user' else 'ai'}_{key}_{n}"):
-                st.markdown(m["content"])
+                st.markdown(to_markdown(m["content"]))
         asked = None
         with st.container(horizontal=True, gap="xsmall"):
             for label, text in QUICK.items():
@@ -234,13 +250,12 @@ def page_history(user):
         st.info("저장된 풀이 기록이 없어요.")
     for r in rows:
         p, s = r["problem"], r["solution"]
-        with st.expander(f"{r['created_at']} · {p.get('question', '')[:40]}"):
-            st.text(tutor.problem_text(p))
-            st.markdown(f"**정답** {tutor.answer_label(p, s)}")
-            st.markdown("\n".join(f"{n}. {x}" for n, x in enumerate(s.get("steps", []), start=1)))
-            st.caption(s.get("explanation", ""))
+        with st.expander(f"{r['created_at']} · {plain(p.get('question', ''))[:40]}"):
+            _show_problem(p, f"h{r['id']}")
+            st.markdown("**정답** · " + to_markdown(tutor.answer_label(p, s)))
+            _show_solution(s, f"h{r['id']}")
             for m in r["chat"]:
-                st.markdown(f"**{'나' if m['role'] == 'user' else 'AI'}**: {m['content']}")
+                st.markdown(f"**{'나' if m['role'] == 'user' else 'AI'}**: {to_markdown(m['content'])}")
 
 
 def render(user, menu):

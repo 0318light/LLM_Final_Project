@@ -41,7 +41,15 @@ h2.sec.sm { font-size: 16px; }
 .question { font-size: 15px; line-height: 1.65; margin-bottom: 8px; }
 
 /* 파일 목록 */
-.file-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid #E2E5EE; border-radius: 10px; margin-bottom: 8px; }
+[class*="st-key-file_"]:not([class*="st-key-file_menu"]):not([class*="st-key-file_del"]) { flex-wrap: nowrap; padding: 4px 6px 4px 14px; border: 1px solid #E2E5EE; border-radius: 10px; }
+.file-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 0; }
+[class*="st-key-file_"] > [data-testid="stElementContainer"]:has(.file-row) { flex: 1 1 0; min-width: 0; }
+[class*="st-key-file_"] [data-testid="stMarkdown"]:has(.file-row) { width: 100%; }
+[data-testid="stPopoverBody"]:has([class*="st-key-file_del"]) { min-width: 0; width: 132px; padding: 6px; }
+[class*="st-key-file_del"] button > div { justify-content: flex-start; }
+[class*="st-key-file_menu"] button { width: 40px; min-height: 40px; padding: 0; justify-content: center; }
+[class*="st-key-file_menu"] button [data-testid="stIconMaterial"] { font-size: 22px; }
+[class*="st-key-file_del"] button, [class*="st-key-file_del"] button:hover { color: #A61B1B; justify-content: flex-start; padding: 0 10px; }
 .file-row .name { flex: 1 1 200px; font-size: 15px; overflow-wrap: anywhere; }
 .file-row .badge { margin: 0; }
 
@@ -119,6 +127,10 @@ h2.sec.sm { font-size: 16px; }
 [class*="st-key-pill_done"] p, [class*="st-key-pill_cur"] p { font-weight: 700; }
 .st-key-recog_card { background: #F6F8FF; border: 1px solid #C9D3F7; border-radius: 14px; padding: 20px; }
 .problem { background: #fff; border: 1px solid #E2E5EE; border-radius: 10px; padding: 16px; }
+.st-key-problem_box { background: #fff; border: 1px solid #E2E5EE; border-radius: 10px; padding: 16px; gap: 10px; }
+.st-key-problem_box p { font-size: 15px; line-height: 1.65; }
+[class*="st-key-passage_"] { background: #F5F6FA; border-radius: 8px; padding: 10px 12px; }
+[class*="st-key-passage_"] p { color: #3A4152; font-size: 14px; line-height: 1.7; }
 .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 2px 16px; margin-top: 8px; }
 .confirmed { display: flex; align-items: center; justify-content: center; min-height: 44px; border: 1px solid #CDE7D5; border-radius: 10px; background: #E6F4EA; color: #1E6B34; font-size: 15px; font-weight: 700; }
 .answer { display: flex; align-items: center; gap: 12px; }

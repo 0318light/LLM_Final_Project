@@ -110,6 +110,11 @@ def list_materials(user_id):
             "SELECT * FROM materials WHERE user_id = ? ORDER BY id DESC", (user_id,))]
 
 
+def delete_material(user_id, material_id):
+    with conn() as c:
+        c.execute("DELETE FROM materials WHERE id = ? AND user_id = ?", (material_id, user_id))
+
+
 # ---------- 문제지 ----------
 def save_worksheet(user_id, subject, unit_range, n_mc, n_sa, items, stats, pdf_path, key_path, pages):
     with conn() as c:

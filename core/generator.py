@@ -10,8 +10,8 @@ from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 
-from core.config import CHAT_MODEL, GEN_BATCH, MAX_RETRY
-from core.llm import chat_json
+from core.config import API_KEY, API_RETRIES, BASE_URL, CHAT_MODEL, GEN_BATCH, MAX_RETRY
+from core.llm import chat_json, http_client
 from core import rag
 
 ITEM_FORMAT = """{"items": [
@@ -57,7 +57,8 @@ REGEN_HUMAN = """아래 문항이 검증에서 탈락했다. 같은 유형으로
 
 
 def _llm(temperature: float):
-    return ChatOpenAI(model=CHAT_MODEL, temperature=temperature).bind(response_format={"type": "json_object"})
+    return ChatOpenAI(model=CHAT_MODEL, temperature=temperature, api_key=API_KEY, base_url=BASE_URL,
+                      max_retries=API_RETRIES, http_client=http_client).bind(response_format={"type": "json_object"})
 
 
 def build_chains():

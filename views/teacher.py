@@ -20,17 +20,28 @@ def _estimate(n_mc, n_sa):
     return estimate_pages(n_mc, n_sa)
 
 
+def _delete_material(user_id, material_id, filename):
+    try:
+        rag.delete_material(user_id, material_id)       # 색인을 먼저 지워야 실패해도 목록에 남아 다시 시도할 수 있다
+        db.delete_material(user_id, material_id)
+        st.toast(f"{filename} 자료를 삭제했어요.")
+    except Exception as e:
+        show_error(e)
+
+
 def _materials_list(user):
     mats = db.list_materials(user["id"])
     if not mats:
         st.caption("아직 등록한 자료가 없어요.")
-    rows = []
     for m in mats:
         state = badge("색인 완료", "ok") if m["chunks"] else badge("텍스트 없음", "bad")
-        rows.append(f'<div class="file-row">{FILE_ICON}<span class="name">{esc(m["filename"])}</span>'
-                    f'<span class="muted">{m["chunks"]}개 청크</span>{state}</div>')
-    if rows:
-        md("".join(rows))
+        with st.container(key=f"file_{m['id']}", horizontal=True, vertical_alignment="center", gap="xsmall"):
+            md(f'<div class="file-row">{FILE_ICON}<span class="name">{esc(m["filename"])}</span>'
+               f'<span class="muted">{m["chunks"]}개 청크</span>{state}</div>')
+            with st.popover(":material/more_vert:", type="tertiary", width="content", key=f"file_menu_{m['id']}",
+                            help="메뉴"):
+                st.button("삭제", key=f"file_del_{m['id']}", icon=":material/delete:", type="tertiary",
+                          width="stretch", on_click=_delete_material, args=(user["id"], m["id"], m["filename"]))
     return mats
 
 

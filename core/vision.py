@@ -4,6 +4,7 @@ import numpy as np
 
 from core.config import BLUR_MIN, MIN_SIDE, VISION_MODEL
 from core.llm import chat_json
+from core.mathtext import MATH_RULE
 
 
 def _decode(data: bytes):
@@ -52,7 +53,8 @@ READ_SYSTEM = """너는 시험지 사진 판독기다. 사진 속 문제를 원�
 - 문제지가 아닌 사진이면 readable false, reason "문제지 사진이 아니에요".
 - 보기 번호(①, 1) 등)는 choices에서 떼고 내용만 적는다. 보기가 없으면 빈 배열.
 - 그림·그래프는 passage에 [그림: 간단한 설명]으로 적는다.
-출력 JSON:
+- """ + MATH_RULE + """
+출력 JSON (LaTeX의 역슬래시는 JSON 규칙대로 두 번 쓴다):
 {"readable": true, "reason": "", "problems": [{"no": "1", "question": "발문", "passage": "제시문(없으면 빈 문자열)", "choices": ["보기1", "보기2"]}]}"""
 
 

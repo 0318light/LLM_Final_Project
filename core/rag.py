@@ -80,6 +80,11 @@ def index_material(user_id: int, material_id: int, filename: str, text: str) -> 
     return len(chunks)
 
 
+def delete_material(user_id: int, material_id: int):
+    """자료의 청크를 색인에서 지운다. 지운 자료는 더 이상 출제 근거로 검색되지 않는다."""
+    collection(user_id).delete(where={"material_id": material_id})
+
+
 def search(user_id: int, query: str, k: int = 10) -> list[dict]:
     col = collection(user_id)
     total = col.count()
