@@ -185,3 +185,18 @@ Git Bash에서는 `source .venv/Scripts/activate`와 `cp`, macOS/Linux에서는 
 - Gemini 무료 등급에서 기본 사진 판독 모델(`gemini-3.5-flash`)은 하루 20회까지만 호출할 수 있습니다.
 - 글자가 없는 스캔 PDF는 색인할 수 없습니다. 또한 API 오류로 색인에 실패한 자료도 "텍스트 없음"으로 표시됩니다.
 - AI가 만든 문항과 풀이는 틀릴 수 있으므로 사용 전에 확인이 필요합니다.
+
+## 9. 기술 스택
+
+| 분류 | 기술 | 용도 |
+| --- | --- | --- |
+| 언어 | Python 3.14 | 전체 개발 |
+| 화면 | Streamlit | 교사·학생용 웹 화면 |
+| 생성형 AI | Gemini API(기본), OpenAI API(선택) | 문제 출제, 풀이·해설, 사진 판독, 대화, 음성 |
+| AI 체인 | LangChain(LCEL) | 출제 체인 구성 |
+| RAG | Chroma, Gemini Embedding | 수업 자료를 벡터로 저장하고 검색 |
+| 데이터베이스 | SQLite | 계정, 문제지, 풀이 기록 저장 |
+| PDF | pypdf, reportlab, pypdfium2 | 텍스트 추출, 문제지 생성, 미리보기 |
+| 이미지 처리 | OpenCV, NumPy | 사진의 흐림·해상도 검사 |
+| 환경 설정 | python-dotenv | `.env`에서 API 키와 설정 불러오기 |
+| 버전 관리 | Git, GitHub | 소스 코드 관리 |
