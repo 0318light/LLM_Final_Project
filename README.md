@@ -4,13 +4,31 @@
 
 ## 실행 방법
 
-```bash
+```powershell
+# Windows PowerShell
 python -m venv .venv
-.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
+.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-copy .env.example .env          # macOS/Linux: cp .env.example .env  → OPENAI_API_KEY 입력
+copy .env.example .env          # 처음 한 번만. 이미 .env가 있으면 건너뛰기
 streamlit run app.py
 ```
+
+Git Bash에서는 `source .venv/Scripts/activate`와 `cp`, macOS/Linux에서는 `source .venv/bin/activate`와 `cp`를 사용합니다. 실행 후 브라우저에서 `http://localhost:8501`로 접속합니다.
+
+### API 키 설정
+
+`.env`에 아래 키 중 하나를 넣습니다. 둘 다 있으면 Gemini를 사용합니다.
+
+| 키 | 발급 | 기본 모델 (출제·풀이 / 사진 판독 / 임베딩 / 음성) |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | [Google AI Studio](https://aistudio.google.com/apikey) (무료 등급 있음) | `gemini-3.5-flash-lite` / `gemini-3.5-flash` / `gemini-embedding-001` / `gemini-3.8-flash-lite-tts` |
+| `OPENAI_API_KEY` | [OpenAI](https://platform.openai.com/api-keys) (유료) | `gpt-4o-mini` / `gpt-4o` / `text-embedding-3-small` / `tts-1` |
+
+- Gemini 무료 등급의 분당 호출 한도에 맞춰 속도를 자동으로 조절합니다(기본 분당 14회, `GEMINI_RPM`으로 변경). 그래서 20문항 생성에 1~2분 정도 걸릴 수 있습니다.
+- 두 서비스의 임베딩은 서로 호환되지 않으므로, 서비스를 바꾸면 기존 수업 자료를 삭제하고 다시 올려야 합니다.
+- `.env`는 git에 올라가지 않습니다. 키를 코드나 `.env.example`에 적지 마세요.
+
+### 참고
 
 - PDF 한글 폰트는 Windows의 맑은 고딕(`C:/Windows/Fonts/malgun.ttf`)을 자동으로 씁니다. 다른 OS라면 `fonts/NanumGothic.ttf`를 넣거나 `.env`의 `KOREAN_FONT`를 지정하세요.
 - 계정, 수업 자료 벡터DB, 생성한 PDF, 업로드 사진은 모두 `data/` 폴더에 저장되며 git에는 올라가지 않습니다.
@@ -19,17 +37,20 @@ streamlit run app.py
 
 | 경로 | 역할 |
 | --- | --- |
-| `app.py` | 로그인(교사/학생), 역할별 사이드바 메뉴 |
+| `app.py` | 로그인·회원가입(교사/학생), 역할별 사이드바 메뉴 |
 | `views/teacher.py` | 새 문제지 · 검토 결과 · 내 문제지 · 내 수업 자료 |
 | `views/student.py` | 새 풀이(사진 판독) · 풀이 중인 문제(인식 확인·풀이·후속 질문·TTS) · 내 풀이 기록 |
+| `views/common.py` | 공통 화면 스타일(CSS)과 UI 조각 |
 | `core/db.py` | SQLite 저장, 모든 조회에 user_id 조건 |
-| `core/rag.py` | PDF·TXT 추출, 청크 분할, 임베딩, 계정별 Chroma 컬렉션 검색 |
+| `core/rag.py` | PDF·TXT 추출, 청크 분할, 임베딩, 계정별 Chroma 컬렉션 검색·삭제 |
 | `core/generator.py` | LCEL 출제 체인 → 독립 풀이 정답 검증 → 실패 문항 재생성 → 오타·연관성 검토 |
 | `core/pdf_maker.py` | 문항 높이 계산으로 A4 5~6쪽 조판, 정답지 생성 |
 | `core/vision.py` | OpenCV 1차 품질 검사 → 비전 모델 2차 판독·원문 인식 |
 | `core/tutor.py` | 풀이·해설, 힌트만/더 쉽게/예시 더 멀티턴 대화 |
-| `core/llm.py` | OpenAI 호출(JSON 출력, 이미지 입력, 임베딩, TTS) |
-| `core/config.py` | 모델명, 검사 기준값, 경로 설정 |
+| `core/llm.py` | Gemini·OpenAI 호출(JSON 출력, 이미지 입력, 임베딩, TTS), 호출 속도 조절 |
+| `core/mathtext.py` | 수식(LaTeX) 처리, 화면 표시용 변환 |
+| `core/config.py` | AI 서비스·모델 선택, 검사 기준값, 경로 설정 |
+| `.streamlit/config.toml` | 화면 테마(색상·모서리) |
 
 ---
 
@@ -60,6 +81,7 @@ streamlit run app.py
 | 구분 | 기능 | 설명 | 우선순위 |
 | --- | --- | --- | --- |
 | 출제 | 수업 자료 업로드·색인 | PDF·텍스트를 추출해 청크로 나누고 임베딩하여 벡터DB(Chroma)에 교사 계정별로 저장 | 필수 |
+| 출제 | 수업 자료 삭제 | 자료 목록의 ⋮ 메뉴에서 삭제하면 검색용 색인도 함께 삭제 | 선택 |
 | 출제 | 단원 범위 본문 검색 | 입력한 과목·단원 범위로 관련 본문 청크를 검색해 출제 근거로 사용 | 필수 |
 | 출제 | 조건 기반 문항 생성 | 검색된 본문을 근거로 문항을 생성하며, 각 문항은 JSON(문제, 보기, 정답, 해설, 근거 청크 ID)으로 출력 | 필수 |
 | 출제 | 문제지 조판(PDF) | LLM은 문항 데이터만 생성하고, A4 레이아웃은 코드(reportlab)로 고정. 페이지 수는 문항 높이 계산으로 5~6페이지에 맞춤 | 필수 |
@@ -68,8 +90,8 @@ streamlit run app.py
 | 풀이 | 페이지별 사진 등록 | 학생이 문제지의 각 페이지를 촬영해 사진으로 등록 | 필수 |
 | 풀이 | 1차 사진 품질 검사 | OpenCV로 흐림 정도(라플라시안 분산)와 해상도를 검사하여 기준 미달이면 즉시 재촬영 안내 | 필수 |
 | 풀이 | 2차 판독 검사·문제 인식 | 비전 모델이 `{readable, reason, problems[]}` JSON을 반환하며, readable=false이면 이유와 함께 재촬영 안내 | 필수 |
-| 풀이 | 인식 결과 확인 | 인식한 문제 텍스트를 학생에게 보여주고, 원문과 다르면 재촬영 또는 수정 후 풀이 진행 | 필수 |
-| 풀이 | 문제 풀이 및 해설 | 확인된 문제를 풀고 풀이 과정과 해설 제공 | 필수 |
+| 풀이 | 인식 결과 확인 | 인식한 문제 텍스트를 학생에게 보여주고, 원문과 다르면 재촬영 | 필수 |
+| 풀이 | 문제 풀이 및 해설 | 확인된 문제를 풀고 풀이 과정과 해설 제공. 수식은 LaTeX로 표시 | 필수 |
 | 계정 | 사용자별 문제 저장 | 교사용 생성 문제·자료와 학생용 등록 문제·풀이 자료를 계정별로 저장하고 분리 | 필수 |
 | 풀이 | 후속 질문 | "힌트만", "더 쉽게", "예시 더" 같은 멀티턴 대화 | 선택 |
 | 부가 | 음성 해설 | 해설을 TTS로 읽어주기 | 선택 |
@@ -85,18 +107,18 @@ streamlit run app.py
 
 | 구성 요소 | 사용 기술 | 관련 챕터 |
 | --- | --- | --- |
-| LLM 호출 | OpenAI API (GPT) | Ch03 |
+| LLM 호출 | Gemini API(OpenAI 호환 방식) 또는 OpenAI API | Ch03 |
 | 출제·해설 프롬프트 | system 역할 부여, JSON 출력 형식 지정 | Ch04 |
 | 멀티턴 대화 | 대화 기록 누적 | Ch04, Ch09 |
 | 자료 전처리 | PDF·텍스트 추출, 청크 분할 | Ch04, Ch11 |
-| 검색(RAG) | 임베딩 + Chroma(또는 FAISS), 계정별 컬렉션 분리 | Ch11, Ch12 |
+| 검색(RAG) | 임베딩 + Chroma, 계정별 컬렉션 분리 | Ch11, Ch12 |
 | 출제→독립 풀이 검증→검토 체인 | LangChain LCEL | Ch09 |
 | 재시도 로직 | 검증 실패 문항만 재생성, 최대 2회 | Ch06 |
-| 문제지 조판 | reportlab(PDF), 한글 폰트 임베드 | - |
+| 문제지 조판 | reportlab(PDF), 한글 폰트 임베드, pypdfium2(미리보기) | - |
 | 사진 1차 검사 | OpenCV (라플라시안 분산, 해상도) | - |
-| 사진 2차 판독·인식 | 이미지 입력 지원 모델(GPT 비전), JSON 출력 | - |
+| 사진 2차 판독·인식 | 이미지 입력 지원 모델(Gemini 또는 GPT), JSON 출력 | - |
 | 계정별 저장 | 로그인(교사/학생 역할) + SQLite | - |
-| 음성 | OpenAI TTS | Ch05 |
+| 음성 | Gemini TTS 또는 OpenAI TTS | Ch05 |
 | 화면 | Streamlit | Ch04, Ch12 |
 
 ## 4. 시스템 흐름
@@ -138,7 +160,7 @@ streamlit run app.py
 | 사진이 흐리거나 일부가 잘림 | 문제 오인식 및 잘못된 풀이 | OpenCV 1차 검사와 비전 모델 2차 판독을 거쳐 불가 시 풀이하지 않고 재촬영 요청 |
 | 문제 인식 과정에서 원문이 달라짐 | 풀이 대상 오류 | 인식 결과를 학생이 확인한 뒤 풀이 진행 |
 | 계정 간 문제 자료 노출 | 개인정보·자료 유출 | 모든 저장·조회에 user_id 조건을 걸고 벡터DB 컬렉션도 계정별로 분리 |
-| API 비용 증가 | 예산 초과 | 1차 검사는 OpenCV로 처리해 모델 호출을 줄이고, 재시도는 최대 2회로 제한 |
+| API 비용·호출 한도 | 예산 초과, 사용 중단 | Gemini 무료 등급을 지원하고 분당 호출 수를 자동 조절하며, 1차 검사는 OpenCV로 처리해 모델 호출을 줄이고, 재시도는 최대 2회로 제한 |
 
 ## 7. 평가 방법
 
@@ -150,3 +172,9 @@ streamlit run app.py
 | 사진 판독 정확도 | 선명한 사진과 흐리거나 잘린 사진 30장 이상으로, 재촬영 필요 여부를 올바르게 판정한 비율(목표 90% 이상) |
 | 풀이·해설 만족도 | 사용자(팀원·친구) 5점 척도 설문 |
 | 계정별 자료 분리 | 여러 계정에서 저장한 자료가 서로 보이지 않는지 확인 |
+
+## 8. 현재 한계
+
+- 문제지 PDF는 수식(LaTeX)을 변환하지 않아, 수학 문항의 수식이 코드 형태로 출력될 수 있습니다.
+- 글자가 없는 스캔 PDF는 색인할 수 없습니다. 또한 API 오류로 색인에 실패한 자료도 "텍스트 없음"으로 표시됩니다.
+- AI가 만든 문항과 풀이는 틀릴 수 있으므로 사용 전에 확인이 필요합니다.
