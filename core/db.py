@@ -83,11 +83,10 @@ def create_user(username, name, role, password):
 def authenticate(username, password, role):
     with conn() as c:
         row = c.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
-    if row is None or not hmac.compare_digest(_hash(password, row["pw_salt"])[1], row["pw_hash"]):
-        return None, "아이디 또는 비밀번호가 올바르지 않습니다."
-    if row["role"] != role:
-        label = "교사" if row["role"] == "teacher" else "학생"
-        return None, f"이 계정은 {label}용 계정입니다. {label} 탭에서 로그인해 주세요."
+    # 계정 존재 여부나 역할이 드러나지 않도록, 실패 이유와 관계없이 같은 문구를 돌려준다
+    if (row is None or row["role"] != role
+            or not hmac.compare_digest(_hash(password, row["pw_salt"])[1], row["pw_hash"])):
+        return None, "아이디 또는 비밀번호가 틀렸습니다."
     return {"id": row["id"], "username": row["username"], "name": row["name"], "role": row["role"]}, None
 
 

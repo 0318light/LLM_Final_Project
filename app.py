@@ -53,8 +53,7 @@ def _login_form():
             else:
                 st.session_state.user = user
                 st.rerun()
-    st.button("회원가입하기", width="stretch", on_click=_show_auth, args=("signup",))
-    st.caption("다른 역할의 계정으로 로그인하면 해당 탭으로 안내해요.")
+    st.button("회원가입", width="stretch", on_click=_show_auth, args=("signup",))
 
 
 def _signup_form():
