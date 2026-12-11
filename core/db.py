@@ -1,5 +1,6 @@
 """SQLite 저장소. 모든 조회·수정은 user_id 조건을 걸어 계정별로 분리한다."""
 import contextlib
+import datetime
 import hashlib
 import hmac
 import json
@@ -71,6 +72,12 @@ CREATE TABLE IF NOT EXISTS worksheet_submissions (
     created_at   TEXT DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(worksheet_id, student_id)
 );
+CREATE TABLE IF NOT EXISTS login_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    expires_at TEXT NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 
@@ -132,6 +139,53 @@ def authenticate(username, password, role):
             or not hmac.compare_digest(_hash(password, row["pw_salt"])[1], row["pw_hash"])):
         return None, "아이디 또는 비밀번호가 틀렸습니다."
     return {"id": row["id"], "username": row["username"], "name": row["name"], "role": row["role"]}, None
+
+
+# ---------- 로그인 유지 (새로고침해도 로그아웃되지 않게) ----------
+SESSION_HOURS = 12                                     # 로그인 유지 시간
+
+
+def _token_hash(token: str) -> str:
+    """DB에는 토큰 원문 대신 해시만 저장한다. DB가 유출돼도 토큰으로 로그인할 수 없다."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def create_session(user_id: int) -> str:
+    """로그인 성공 시 임의의 토큰을 만들어 저장하고, 토큰 원문을 돌려준다."""
+    token = secrets.token_urlsafe(32)
+    expires = (datetime.datetime.now(datetime.timezone.utc)
+               + datetime.timedelta(hours=SESSION_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
+    with contextlib.closing(conn()) as c, c:
+        c.execute("DELETE FROM login_sessions WHERE expires_at <= ?", (_now(),))   # 만료된 토큰 정리
+        c.execute("INSERT INTO login_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                  (_token_hash(token), user_id, expires))
+    return token
+
+
+def get_session_user(token: str):
+    """유효한 토큰이면 사용자 정보를, 없거나 만료됐으면 None을 돌려준다."""
+    if not token:
+        return None
+    with contextlib.closing(conn()) as c:
+        row = c.execute(
+            """SELECT u.id, u.username, u.name, u.role
+               FROM login_sessions s JOIN users u ON s.user_id = u.id
+               WHERE s.token_hash = ? AND s.expires_at > ?""",
+            (_token_hash(token), _now()),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_session(token: str):
+    """로그아웃 시 토큰을 지워 같은 주소로 다시 들어와도 로그인되지 않게 한다."""
+    if not token:
+        return
+    with contextlib.closing(conn()) as c, c:
+        c.execute("DELETE FROM login_sessions WHERE token_hash = ?", (_token_hash(token),))
 
 
 # ---------- 수업 자료 ----------
