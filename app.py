@@ -9,6 +9,7 @@ from views import student, teacher
 from views.common import esc, inject_css, logo, md
 
 ROLES = {"teacher": "교사", "student": "학생"}
+SESSION_PARAM = "s"                                     # 주소창에 붙는 로그인 토큰 이름 (?s=...)
 
 st.set_page_config(page_title="AI 문제 출제·풀이 챗봇", page_icon="📝", layout="wide")
 inject_css()
@@ -52,6 +53,7 @@ def _login_form():
                 st.error(err)
             else:
                 st.session_state.user = user
+                st.query_params[SESSION_PARAM] = db.create_session(user["id"])   # 새로고침해도 로그인 유지
                 st.rerun()
     st.button("회원가입", width="stretch", on_click=_show_auth, args=("signup",))
 
@@ -102,13 +104,28 @@ def sidebar(user, menus, counts):
                 st.button(label, key=f"nav_{m}", type="primary" if m == current else "secondary", width="stretch",
                           on_click=_select_menu, args=(m,))
         if st.button("로그아웃", key="logout", width="stretch"):
+            db.delete_session(st.query_params.get(SESSION_PARAM))
+            st.query_params.clear()
             st.session_state.clear()
             st.rerun()
     return current
 
 
+def _restore_login():
+    """새로고침(F5)으로 세션이 초기화돼도 주소창의 토큰이 유효하면 로그인 상태를 되살린다."""
+    token = st.query_params.get(SESSION_PARAM)
+    if not token:
+        return None
+    user = db.get_session_user(token)
+    if user:
+        st.session_state.user = user
+    else:
+        st.query_params.clear()                          # 만료되거나 잘못된 토큰은 주소창에서 지운다
+    return user
+
+
 def main():
-    user = st.session_state.get("user")
+    user = st.session_state.get("user") or _restore_login()
     if not user:
         login_page()
         return
@@ -116,7 +133,10 @@ def main():
         counts = {"내 문제지": len(db.list_worksheets(user["id"]))}
         teacher.render(user, sidebar(user, teacher.MENUS, counts))
     else:
-        counts = {"내 풀이 기록": len(db.list_records(user["id"]))}
+        counts = {
+            "공유 문제지": len(db.list_student_submissions(user["id"])),
+            "내 풀이 기록": len(db.list_records(user["id"])),
+        }
         student.render(user, sidebar(user, student.MENUS, counts))
 
 

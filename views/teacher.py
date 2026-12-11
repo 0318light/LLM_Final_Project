@@ -219,6 +219,114 @@ def _downloads(ws, key_prefix):
                                key=f"{key_prefix}_{name}_{ws['id']}")
 
 
+def _share_box(user, ws, key_prefix):
+    section("학생에게 공유", small=True)
+    code = ws.get("share_code")
+    shared = bool(ws.get("is_shared"))
+    if shared and code:
+        md(badge("공유 중", "ok") + '<span class="muted">학생 화면의 [공유 문제지]에 아래 코드를 입력하면 바로 풀 수 있어요.</span>')
+        st.code(code, language=None)
+        c1, c2 = st.columns(2)
+        if c1.button("공유 중지", key=f"{key_prefix}_stop_{ws['id']}", width="stretch"):
+            db.set_worksheet_share(user["id"], ws["id"], False)
+            st.rerun()
+        if c2.button("새 코드", key=f"{key_prefix}_regen_{ws['id']}", width="stretch"):
+            db.set_worksheet_share(user["id"], ws["id"], True, regenerate=True)
+            st.rerun()
+    elif code:
+        md(badge("공유 중지됨", "gray") + f'<span class="muted">이전 코드: <b>{esc(code)}</b></span>')
+        if st.button("공유 다시 켜기", key=f"{key_prefix}_resume_{ws['id']}", type="primary", width="stretch"):
+            db.set_worksheet_share(user["id"], ws["id"], True)
+            st.rerun()
+    else:
+        st.caption("공유 코드를 발급하면 학생이 사진 촬영 없이 앱에서 바로 문제를 풀고 자동 채점을 받을 수 있어요.")
+        if st.button("공유 코드 발급", key=f"{key_prefix}_start_{ws['id']}", type="primary", width="stretch"):
+            db.set_worksheet_share(user["id"], ws["id"], True)
+            st.rerun()
+
+
+def _format_student_answer(it, val):
+    if it.get("type") == "mc":
+        try:
+            n = int(val)
+            return CIRCLED[n - 1] if 1 <= n <= 5 else "(미응답)"
+        except (TypeError, ValueError):
+            return "(미응답)"
+    return str(val or "").strip() or "(미응답)"
+
+
+def _submissions_view(ws, subs):
+    if not subs:
+        st.info("아직 제출한 학생이 없어요. 오른쪽의 공유 코드를 학생에게 안내해 주세요.")
+        return
+    total_students = len(subs)
+    avg_mc = sum((s["mc_correct"] / s["mc_total"] * 100) if s["mc_total"] else 0 for s in subs) / total_students
+
+    item_stats = []
+    for it in ws["items"]:
+        no = it["no"]
+        res_list = [next((r for r in s["results"] if r.get("no") == no), None) for s in subs]
+        graded = [r for r in res_list if r and r.get("correct") is not None]
+        correct_cnt = sum(1 for r in graded if r.get("correct"))
+        rate = round(correct_cnt / len(graded) * 100) if graded else None
+        item_stats.append((no, it["type"], correct_cnt, len(graded), rate))
+
+    rated = [x for x in item_stats if x[4] is not None]
+    weakest = min(rated, key=lambda x: (x[4], x[0])) if rated else None
+    weak_txt = f"{weakest[0]}번 ({weakest[4]}%)" if weakest else "-"
+
+    cards = [
+        ("제출 학생", f"{total_students}명", ""),
+        ("객관식 평균 정답률", f"{round(avg_mc)}%", "ok" if avg_mc >= 70 else "warn"),
+        ("정답률 가장 낮은 문항", weak_txt, "warn" if weakest and weakest[4] < 60 else ""),
+    ]
+    md('<div class="stats">' + "".join(
+        f'<div class="stat {kind}"><small>{label}</small><b>{value}</b></div>' for label, value, kind in cards) + "</div>")
+
+    with st.container(key="card_item_stats"):
+        section("문항별 정답률", small=True)
+        pills = []
+        for no, kind, ok_cnt, tot_cnt, rate in item_stats:
+            if rate is None:
+                pills.append(badge(f"{no}번 · 채점 대기", "gray"))
+            else:
+                bkind = "ok" if rate >= 70 else "warn" if rate >= 40 else "bad"
+                pills.append(badge(f"{no}번 · {rate}% ({ok_cnt}/{tot_cnt})", bkind))
+        md("".join(pills))
+
+    section("학생별 제출 답안", small=True)
+    for s in subs:
+        score_txt = f"객관식 {s['mc_correct']}/{s['mc_total']}" if s["mc_total"] else "주관식 제출"
+        with st.expander(f"{s['student_name']} ({s['student_username']}) · {score_txt} · {s['submitted_at']}"):
+            res_map = {r.get("no"): r for r in s["results"]}
+            for it in ws["items"]:
+                r = res_map.get(it["no"], {})
+                given_txt = _format_student_answer(it, r.get("given"))
+                ans_txt = _format_student_answer(it, it.get("answer"))
+                ok = r.get("correct")
+                tag = badge("정답", "ok") if ok is True else badge("오답", "bad") if ok is False else badge("확인 필요", "gray")
+                md(f'<div class="choice">{tag} <b>{it["no"]}번</b> · 학생 답: {esc(given_txt)} / 정답: {esc(ans_txt)}</div>')
+                if r.get("feedback"):
+                    st.caption(f"채점 의견: {r['feedback']}")
+
+
+def _review_items_list(ws):
+    items = ws["items"]
+    show_all = st.session_state.get("show_all_ws") == ws["id"]
+    priority = sorted(items, key=lambda x: (not (_needs_check(x) or x["review"]["typo_fixes"]
+                                                or x["review"]["comment"]), x["no"]))
+    shown = items if show_all else priority[:5]
+    if len(items) > 5 and not show_all:
+        st.caption("확인이 필요한 문항부터 5개를 보여 줘요.")
+    for it in shown:
+        _item_card(it)
+    if len(items) > 5:
+        label = "접기" if show_all else f"나머지 {len(items) - 5}문항 펼치기"
+        if st.button(label, type="tertiary", width="stretch"):
+            st.session_state["show_all_ws"] = None if show_all else ws["id"]
+            st.rerun()
+
+
 def page_review(user):
     ws = None
     if st.session_state.get("current_ws"):
@@ -232,6 +340,7 @@ def page_review(user):
         return
 
     s = ws["stats"]
+    subs = db.list_worksheet_submissions_for_teacher(user["id"], ws["id"])
     page_head(f"검토 결과 · {ws['subject']} {ws['unit_range']}",
               f"객관식 {ws['n_mc']} · 주관식 {ws['n_sa']} · 생성 후 정답을 가리고 다시 풀어 검증했어요.")
     passed = "ok" if s["mc_verified"] == s["mc_total"] else "warn"
@@ -242,20 +351,14 @@ def page_review(user):
 
     left, right = st.columns([2.2, 1], gap="medium")
     with left:
-        items = ws["items"]
-        show_all = st.session_state.get("show_all_ws") == ws["id"]
-        priority = sorted(items, key=lambda x: (not (_needs_check(x) or x["review"]["typo_fixes"]
-                                                    or x["review"]["comment"]), x["no"]))
-        shown = items if show_all else priority[:5]
-        if len(items) > 5 and not show_all:
-            st.caption("확인이 필요한 문항부터 5개를 보여 줘요.")
-        for it in shown:
-            _item_card(it)
-        if len(items) > 5:
-            label = "접기" if show_all else f"나머지 {len(items) - 5}문항 펼치기"
-            if st.button(label, type="tertiary", width="stretch"):
-                st.session_state["show_all_ws"] = None if show_all else ws["id"]
-                st.rerun()
+        if ws.get("share_code") or subs:
+            t1, t2 = st.tabs(["문항 검토", f"학생 제출 현황 ({len(subs)}명)"])
+            with t1:
+                _review_items_list(ws)
+            with t2:
+                _submissions_view(ws, subs)
+        else:
+            _review_items_list(ws)
     with right:
         with st.container(key="card_pdf"):
             section("PDF 미리보기", small=True)
@@ -266,20 +369,31 @@ def page_review(user):
             _downloads(ws, "review")
             if st.button("조건 바꿔 다시 만들기", type="tertiary", width="stretch"):
                 goto("새 문제지")
+        with st.container(key="card_share"):
+            _share_box(user, ws, "review_share")
 
 
 def page_list(user):
     page_head("내 문제지")
     rows = db.list_worksheets(user["id"])
+    sub_counts = db.get_worksheet_submission_counts(user["id"])
     if not rows:
         st.info("저장된 문제지가 없어요.")
     for ws in rows:
         with st.container(key=f"card_ws_{ws['id']}"):
             c1, c2 = st.columns([3, 2])
-            c1.markdown(f"**{esc(ws['subject'])} · {esc(ws['unit_range'])}**", unsafe_allow_html=True)
+            tags = ""
+            if ws.get("is_shared") and ws.get("share_code"):
+                tags += badge(f"공유 중 · {ws['share_code']}", "ok")
+            elif ws.get("share_code"):
+                tags += badge(f"공유 중지 · {ws['share_code']}", "gray")
+            cnt = sub_counts.get(ws["id"], 0)
+            if cnt:
+                tags += badge(f"학생 제출 {cnt}명", "blue")
+            c1.markdown(f"**{esc(ws['subject'])} · {esc(ws['unit_range'])}** {tags}", unsafe_allow_html=True)
             c1.caption(f"{ws['created_at']} · 문항 {ws['stats']['total']}개 · {ws['pages']}페이지 · "
                        f"단일 정답 {ws['stats']['mc_verified']}/{ws['stats']['mc_total']}")
-            if c1.button("검토 결과 보기", key=f"open_{ws['id']}"):
+            if c1.button("검토 결과 · 공유 관리", key=f"open_{ws['id']}"):
                 st.session_state["current_ws"] = ws["id"]
                 goto("검토 결과")
             with c2:
