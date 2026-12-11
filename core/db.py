@@ -1,5 +1,6 @@
 """SQLite 저장소. 모든 조회·수정은 user_id 조건을 걸어 계정별로 분리한다."""
 import contextlib
+import datetime
 import hashlib
 import hmac
 import json
@@ -61,8 +62,21 @@ CREATE TABLE IF NOT EXISTS worksheet_submissions (
     mc_total     INTEGER NOT NULL DEFAULT 0,
     chats_json   TEXT NOT NULL DEFAULT '{}',
     submitted_at TEXT,
+    -- 첫 제출 기록: 교사 통계는 이 값만 쓴다 (다시 풀기로 점수가 부풀려지지 않게)
+    first_answers_json TEXT,
+    first_results_json TEXT,
+    first_mc_correct   INTEGER,
+    first_mc_total     INTEGER,
+    first_submitted_at TEXT,
+    attempts     INTEGER NOT NULL DEFAULT 0,
     created_at   TEXT DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(worksheet_id, student_id)
+);
+CREATE TABLE IF NOT EXISTS login_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    expires_at TEXT NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 """
 
@@ -83,6 +97,19 @@ def init_db():
             c.execute("ALTER TABLE worksheets ADD COLUMN is_shared INTEGER NOT NULL DEFAULT 0")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_worksheets_share_code "
                   "ON worksheets(share_code) WHERE share_code IS NOT NULL")
+        # 첫 제출 기록 컬럼이 없는 기존 DB에 추가하고, 이미 제출한 기록은 현재 값을 첫 제출로 옮긴다
+        sub_cols = {r["name"] for r in c.execute("PRAGMA table_info(worksheet_submissions)").fetchall()}
+        for name, ddl in (("first_answers_json", "TEXT"), ("first_results_json", "TEXT"),
+                          ("first_mc_correct", "INTEGER"), ("first_mc_total", "INTEGER"),
+                          ("first_submitted_at", "TEXT"), ("attempts", "INTEGER NOT NULL DEFAULT 0")):
+            if name not in sub_cols:
+                c.execute(f"ALTER TABLE worksheet_submissions ADD COLUMN {name} {ddl}")
+        c.execute(
+            """UPDATE worksheet_submissions
+               SET first_answers_json = answers_json, first_results_json = results_json,
+                   first_mc_correct = mc_correct, first_mc_total = mc_total,
+                   first_submitted_at = submitted_at, attempts = MAX(attempts, 1)
+               WHERE submitted_at IS NOT NULL AND first_submitted_at IS NULL""")
 
 
 # ---------- 계정 ----------
@@ -112,6 +139,53 @@ def authenticate(username, password, role):
             or not hmac.compare_digest(_hash(password, row["pw_salt"])[1], row["pw_hash"])):
         return None, "아이디 또는 비밀번호가 틀렸습니다."
     return {"id": row["id"], "username": row["username"], "name": row["name"], "role": row["role"]}, None
+
+
+# ---------- 로그인 유지 (새로고침해도 로그아웃되지 않게) ----------
+SESSION_HOURS = 12                                     # 로그인 유지 시간
+
+
+def _token_hash(token: str) -> str:
+    """DB에는 토큰 원문 대신 해시만 저장한다. DB가 유출돼도 토큰으로 로그인할 수 없다."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def create_session(user_id: int) -> str:
+    """로그인 성공 시 임의의 토큰을 만들어 저장하고, 토큰 원문을 돌려준다."""
+    token = secrets.token_urlsafe(32)
+    expires = (datetime.datetime.now(datetime.timezone.utc)
+               + datetime.timedelta(hours=SESSION_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
+    with contextlib.closing(conn()) as c, c:
+        c.execute("DELETE FROM login_sessions WHERE expires_at <= ?", (_now(),))   # 만료된 토큰 정리
+        c.execute("INSERT INTO login_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                  (_token_hash(token), user_id, expires))
+    return token
+
+
+def get_session_user(token: str):
+    """유효한 토큰이면 사용자 정보를, 없거나 만료됐으면 None을 돌려준다."""
+    if not token:
+        return None
+    with contextlib.closing(conn()) as c:
+        row = c.execute(
+            """SELECT u.id, u.username, u.name, u.role
+               FROM login_sessions s JOIN users u ON s.user_id = u.id
+               WHERE s.token_hash = ? AND s.expires_at > ?""",
+            (_token_hash(token), _now()),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_session(token: str):
+    """로그아웃 시 토큰을 지워 같은 주소로 다시 들어와도 로그인되지 않게 한다."""
+    if not token:
+        return
+    with contextlib.closing(conn()) as c, c:
+        c.execute("DELETE FROM login_sessions WHERE token_hash = ?", (_token_hash(token),))
 
 
 # ---------- 수업 자료 ----------
@@ -288,14 +362,25 @@ def list_student_submissions(student_id: int) -> list[dict]:
 
 def save_student_submission(student_id: int, worksheet_id: int, answers: dict, results: list[dict],
                             mc_correct: int, mc_total: int):
+    """학생 답안을 저장한다. 학생 화면은 최신 제출을, 교사 통계는 첫 제출(first_*)을 쓴다."""
+    answers_json = json.dumps(answers, ensure_ascii=False)
+    results_json = json.dumps(results, ensure_ascii=False)
     with contextlib.closing(conn()) as c, c:
+        # SQLite의 UPDATE는 SET의 모든 식을 수정 전 값으로 계산하므로, first_submitted_at이 비어 있을 때만 첫 기록을 남긴다
         c.execute(
             """UPDATE worksheet_submissions
                SET answers_json = ?, results_json = ?, mc_correct = ?, mc_total = ?,
-                   submitted_at = CURRENT_TIMESTAMP
+                   submitted_at = CURRENT_TIMESTAMP,
+                   first_answers_json = CASE WHEN first_submitted_at IS NULL THEN ? ELSE first_answers_json END,
+                   first_results_json = CASE WHEN first_submitted_at IS NULL THEN ? ELSE first_results_json END,
+                   first_mc_correct   = CASE WHEN first_submitted_at IS NULL THEN ? ELSE first_mc_correct END,
+                   first_mc_total     = CASE WHEN first_submitted_at IS NULL THEN ? ELSE first_mc_total END,
+                   first_submitted_at = COALESCE(first_submitted_at, CURRENT_TIMESTAMP),
+                   attempts = attempts + 1
                WHERE student_id = ? AND worksheet_id = ?""",
-            (json.dumps(answers, ensure_ascii=False), json.dumps(results, ensure_ascii=False),
-             mc_correct, mc_total, student_id, worksheet_id),
+            (answers_json, results_json, mc_correct, mc_total,
+             answers_json, results_json, mc_correct, mc_total,
+             student_id, worksheet_id),
         )
 
 
@@ -316,17 +401,23 @@ def update_submission_chat(student_id: int, worksheet_id: int, item_no: str, cha
 
 
 def list_worksheet_submissions_for_teacher(teacher_id: int, worksheet_id: int) -> list[dict]:
-    """교사가 본인 문제지에 제출된 학생 답안·채점 결과를 조회한다."""
+    """교사가 본인 문제지에 제출된 학생 답안·채점 결과를 조회한다.
+    다시 풀기로 점수가 부풀려지지 않도록 첫 제출 기록을 돌려준다. attempts는 제출 횟수다."""
     with contextlib.closing(conn()) as c:
         rows = c.execute(
-            """SELECT s.id, s.worksheet_id, s.student_id, s.answers_json, s.results_json,
-                      s.mc_correct, s.mc_total, s.submitted_at,
+            """SELECT s.id, s.worksheet_id, s.student_id,
+                      COALESCE(s.first_answers_json, s.answers_json) AS answers_json,
+                      COALESCE(s.first_results_json, s.results_json) AS results_json,
+                      COALESCE(s.first_mc_correct, s.mc_correct)     AS mc_correct,
+                      COALESCE(s.first_mc_total, s.mc_total)         AS mc_total,
+                      COALESCE(s.first_submitted_at, s.submitted_at) AS submitted_at,
+                      s.attempts,
                       u.name AS student_name, u.username AS student_username
                FROM worksheet_submissions s
                JOIN worksheets w ON s.worksheet_id = w.id
                JOIN users u ON s.student_id = u.id
                WHERE s.worksheet_id = ? AND w.user_id = ? AND s.submitted_at IS NOT NULL
-               ORDER BY s.submitted_at DESC, s.id DESC""",
+               ORDER BY COALESCE(s.first_submitted_at, s.submitted_at) DESC, s.id DESC""",
             (worksheet_id, teacher_id),
         ).fetchall()
     out = []
