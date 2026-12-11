@@ -66,3 +66,61 @@ def followup(problem: dict, solution: dict, history: list[dict], message: str) -
 def narration(problem: dict, solution: dict) -> str:
     return (f"정답은 {answer_label(problem, solution)}입니다. "
             + " ".join(solution.get("steps", [])) + " " + solution.get("explanation", ""))
+
+
+GRADE_SA_SYSTEM = """너는 친절한 채점 교사다. 학생의 서술형 답안을 [모범 답안]과 [채점 기준]에 비추어 채점한다.
+규칙:
+- 핵심 개념과 논리가 맞으면 표현이 조금 달라도 correct를 true로 한다.
+- 부분적으로 맞았거나 핵심이 빠졌으면 correct를 false로 하고, 무엇을 보완해야 하는지 한두 문장으로 적는다.
+- """ + MATH_RULE + """
+출력 JSON: {"correct": true, "feedback": "채점 피드백 한두 문장"}"""
+
+
+def grade_subjective(item: dict, student_answer: str) -> dict:
+    """서술형 문항의 학생 답안을 모범 답안·해설 기준으로 채점한다."""
+    ans = (student_answer or "").strip()
+    if not ans:
+        return {"correct": False, "feedback": "답안을 작성하지 않았어요."}
+    prompt = (f"[문제]\n{problem_text(item)}\n\n"
+              f"[모범 답안]\n{item.get('answer', '')}\n\n"
+              f"[채점 기준 및 해설]\n{item.get('explanation', '')}\n\n"
+              f"[학생 답안]\n{ans}")
+    res = chat_json(GRADE_SA_SYSTEM, prompt, temperature=0)
+    return {"correct": bool(res.get("correct")), "feedback": str(res.get("feedback", "")).strip()}
+
+
+def grade_submission(items: list[dict], answers: dict, use_ai_for_sa: bool = True) -> dict:
+    """교사 공유 문제지에 대한 학생 답안을 채점한다. (객관식은 즉시 채점, 주관식은 AI 보조 채점)"""
+    results = []
+    mc_correct = 0
+    mc_total = 0
+    for idx, it in enumerate(items, start=1):
+        no = it.get("no", idx)
+        key = str(no)
+        kind = it.get("type", "mc" if it.get("choices") else "sa")
+        if kind == "mc":
+            mc_total += 1
+            raw = answers.get(key)
+            try:
+                given = int(raw) if raw is not None else 0
+            except (TypeError, ValueError):
+                given = 0
+            ok = given == it.get("answer")
+            if ok:
+                mc_correct += 1
+            results.append({"no": no, "type": "mc", "given": given, "answer": it.get("answer"),
+                            "correct": ok, "feedback": ""})
+        else:
+            given = str(answers.get(key) or "").strip()
+            if not given:
+                res = {"correct": False, "feedback": "답안을 작성하지 않았어요."}
+            elif use_ai_for_sa:
+                try:
+                    res = grade_subjective(it, given)
+                except Exception:
+                    res = {"correct": None, "feedback": "모범 답안과 비교해 확인해 보세요."}
+            else:
+                res = {"correct": None, "feedback": "모범 답안과 비교해 확인해 보세요."}
+            results.append({"no": no, "type": "sa", "given": given, "answer": it.get("answer", ""),
+                            "correct": res["correct"], "feedback": res["feedback"]})
+    return {"results": results, "mc_correct": mc_correct, "mc_total": mc_total}

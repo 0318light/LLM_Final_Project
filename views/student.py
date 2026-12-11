@@ -11,10 +11,13 @@ from core.mathtext import plain, to_markdown
 from core.vision import check_page, to_jpeg
 from views.common import badge, esc, goto, md, page_head, section, show_error, steps
 
-MENUS = ["새 풀이", "풀이 중인 문제", "내 풀이 기록"]
+MENUS = ["새 풀이", "공유 문제지", "풀이 중인 문제", "내 풀이 기록"]
 QUICK = {"힌트만": "힌트만 주세요. 정답은 말하지 말아 주세요.",
          "더 쉽게": "더 쉽게 설명해 주세요.",
          "예시 더": "비슷한 예시를 더 보여 주세요."}
+SHARED_QUICK = {"더 쉽게": "더 쉽게 설명해 주세요.",
+                "예시 더": "비슷한 예시를 더 보여 주세요.",
+                "오답 이유": "내 답이 왜 틀렸는지 핵심만 설명해 주세요."}
 
 
 def _pages():
@@ -258,5 +261,206 @@ def page_history(user):
                 st.markdown(f"**{'나' if m['role'] == 'user' else 'AI'}**: {to_markdown(m['content'])}")
 
 
+def _shared_answer_text(it, val):
+    if it.get("type") == "mc":
+        try:
+            n = int(val)
+            return tutor.CIRCLED[n - 1] if 1 <= n <= len(tutor.CIRCLED) else "(미응답)"
+        except (TypeError, ValueError):
+            return "(미응답)"
+    return str(val or "").strip() or "(미응답)"
+
+
+def _render_shared_solve_form(user, sub):
+    ws_id = sub["worksheet_id"]
+    if not sub["is_shared"] and not sub["submitted_at"]:
+        st.warning("선생님이 현재 이 문제지의 공유를 중지해 답안을 제출할 수 없어요.")
+        return
+
+    prev = sub.get("answers") or {}
+    with st.form(f"shared_submit_{ws_id}", border=False):
+        draft_answers = {}
+        for idx, it in enumerate(sub["items"], start=1):
+            no = it.get("no", idx)
+            key = str(no)
+            with st.container(key=f"card_shared_q_{ws_id}_{key}"):
+                kind_label = "객관식" if it.get("type") == "mc" else "주관식"
+                md(badge(f"{no}번 · {kind_label}", "blue"))
+                st.markdown(to_markdown(f"{no}\\. {it.get('question', '')}"))
+                if it.get("passage"):
+                    with st.container(key=f"passage_sh_{ws_id}_{key}"):
+                        st.markdown(to_markdown(it["passage"]))
+                if it.get("type") == "mc":
+                    choices = it.get("choices", [])
+                    opts = list(range(len(choices)))
+                    prev_val = prev.get(key)
+                    prev_idx = prev_val - 1 if isinstance(prev_val, int) and 1 <= prev_val <= len(choices) else None
+                    picked = st.radio(
+                        f"{no}번 보기", opts, index=prev_idx,
+                        format_func=lambda i, cs=choices: to_markdown(f"{tutor.CIRCLED[i]} {cs[i]}"),
+                        key=f"sh_mc_{ws_id}_{key}", label_visibility="collapsed",
+                    )
+                    draft_answers[key] = (picked + 1) if picked is not None else 0
+                else:
+                    draft_answers[key] = st.text_area(
+                        f"{no}번 답안", value=str(prev.get(key) or ""),
+                        placeholder="서술형 답안을 입력하세요", key=f"sh_sa_{ws_id}_{key}", height=90,
+                    )
+        has_sa = any(it.get("type") == "sa" for it in sub["items"])
+        use_ai = st.checkbox("서술형 문항도 AI로 함께 채점하기", value=True) if has_sa else False
+        c1, c2 = st.columns([3, 1])
+        submitted = c1.form_submit_button("제출 및 채점하기", type="primary", width="stretch")
+        canceled = c2.form_submit_button("취소", width="stretch") if sub.get("submitted_at") else False
+
+    if canceled:
+        st.session_state["retake_shared_ws"] = None
+        st.rerun()
+    if submitted:
+        with st.spinner("답안을 채점하고 있어요…"):
+            graded = tutor.grade_submission(sub["items"], draft_answers, use_ai_for_sa=use_ai)
+            db.save_student_submission(user["id"], ws_id, draft_answers, graded["results"],
+                                       graded["mc_correct"], graded["mc_total"])
+        st.session_state["retake_shared_ws"] = None
+        st.rerun()
+
+
+def _render_shared_results(user, sub):
+    ws_id = sub["worksheet_id"]
+    mc_tot = sub["mc_total"]
+    mc_ok = sub["mc_correct"]
+    pct = f"{round(mc_ok / mc_tot * 100)}%" if mc_tot else "-"
+    sa_cnt = sum(1 for r in sub["results"] if r.get("type") == "sa")
+    cards = [
+        ("객관식 점수", f"{mc_ok} / {mc_tot}" if mc_tot else "-", "ok" if mc_tot and mc_ok * 10 >= mc_tot * 7 else "warn"),
+        ("객관식 정답률", pct, ""),
+        ("서술형 문항", f"{sa_cnt}문항", ""),
+        ("제출일", (sub.get("submitted_at") or "")[:10], ""),
+    ]
+    md('<div class="stats">' + "".join(
+        f'<div class="stat {kind}"><small>{label}</small><b>{esc(value)}</b></div>' for label, value, kind in cards) + "</div>")
+
+    c1, c2 = st.columns([3, 1], vertical_alignment="center")
+    only_wrong = c1.toggle("틀린 문제만 보기", key=f"only_wrong_{ws_id}")
+    if sub["is_shared"] and c2.button("다시 풀기", key=f"retake_btn_{ws_id}", width="stretch"):
+        st.session_state["retake_shared_ws"] = ws_id
+        st.rerun()
+
+    res_map = {r.get("no"): r for r in sub["results"]}
+    for idx, it in enumerate(sub["items"], start=1):
+        no = it.get("no", idx)
+        key = str(no)
+        r = res_map.get(no, {})
+        ok = r.get("correct")
+        if only_wrong and ok is True:
+            continue
+
+        card_prefix = "card_warn_sr" if ok is False else "card_sr"
+        with st.container(key=f"{card_prefix}_{ws_id}_{key}"):
+            status_tag = (badge("정답", "ok") if ok is True
+                          else badge("오답", "bad") if ok is False
+                          else badge("모범 답안 확인", "gray"))
+            kind_tag = badge("객관식" if it.get("type") == "mc" else "주관식", "blue")
+            md(f"<b>{no}번</b> {kind_tag} {status_tag}")
+            st.markdown(to_markdown(it.get("question", "")))
+            if it.get("passage"):
+                with st.container(key=f"passage_sr_{ws_id}_{key}"):
+                    st.markdown(to_markdown(it["passage"]))
+
+            my_txt = _shared_answer_text(it, r.get("given"))
+            ans_txt = _shared_answer_text(it, it.get("answer"))
+            if it.get("type") == "mc":
+                for ci, ctext in enumerate(it.get("choices", []), start=1):
+                    mark = ""
+                    if ci == it.get("answer"):
+                        mark = " (정답)"
+                    elif ci == r.get("given") and ok is False:
+                        mark = " (내 선택)"
+                    st.markdown(to_markdown(f"{tutor.CIRCLED[ci - 1]} {ctext}{mark}"))
+            st.markdown(f"**내 답**: {to_markdown(my_txt)} · **정답**: {to_markdown(ans_txt)}")
+            if r.get("feedback"):
+                st.caption(f"채점 의견: {r['feedback']}")
+            if it.get("explanation"):
+                with st.container(key=f"passage_exp_{ws_id}_{key}"):
+                    st.markdown("**해설** · " + to_markdown(it["explanation"]))
+
+            chat = sub["chats"].get(key, [])
+            with st.expander(f"AI 튜터에게 더 물어보기{f' ({len(chat) // 2})' if chat else ''}"):
+                for n, m in enumerate(chat):
+                    with st.container(key=f"bubble_{'user' if m['role'] == 'user' else 'ai'}_sh_{ws_id}_{key}_{n}"):
+                        st.markdown(to_markdown(m["content"]))
+                asked = None
+                with st.container(horizontal=True, gap="xsmall"):
+                    for label, text in SHARED_QUICK.items():
+                        if label == "오답 이유" and ok is not False:
+                            continue
+                        if st.button(label, key=f"q_sh_{ws_id}_{key}_{label}"):
+                            asked = text
+                with st.form(f"ask_sh_{ws_id}_{key}", clear_on_submit=True, border=False):
+                    qc1, qc2 = st.columns([5, 1])
+                    msg = qc1.text_input("질문", placeholder="이 문제에 대해 궁금한 점을 입력하세요",
+                                         label_visibility="collapsed")
+                    if qc2.form_submit_button("보내기", type="primary", width="stretch") and msg.strip():
+                        asked = msg.strip()
+                if asked:
+                    with st.spinner("답변 중…"):
+                        try:
+                            sol_ctx = {"answer": it.get("answer", ""), "steps": [],
+                                       "explanation": it.get("explanation", "")}
+                            prompt_msg = f"(학생이 고른 오답: {my_txt})\n{asked}" if ok is False else asked
+                            reply = tutor.followup(it, sol_ctx, chat, prompt_msg)
+                            new_chat = chat + [{"role": "user", "content": asked},
+                                               {"role": "assistant", "content": reply}]
+                            db.update_submission_chat(user["id"], ws_id, key, new_chat)
+                            st.rerun()
+                        except Exception as e:
+                            show_error(e)
+
+
+def page_shared(user):
+    page_head("공유 문제지", "선생님이 공유한 문제지 코드를 입력하면 사진 촬영 없이 바로 풀고 채점받을 수 있어요.")
+    with st.container(key="card_join"):
+        with st.form("join_ws_form", clear_on_submit=True, border=False):
+            c1, c2 = st.columns([4, 1], vertical_alignment="bottom")
+            code = c1.text_input("공유 코드 입력", placeholder="선생님께 받은 6자리 코드 (예: A3F9K2)")
+            joined = c2.form_submit_button("불러오기", type="primary", width="stretch")
+        if joined:
+            sub, err = db.join_shared_worksheet(user["id"], code)
+            if err:
+                st.error(err)
+            else:
+                st.session_state["current_shared_ws"] = sub["worksheet_id"]
+                st.session_state["retake_shared_ws"] = None
+                st.rerun()
+
+    subs = db.list_student_submissions(user["id"])
+    if not subs:
+        st.info("아직 불러온 공유 문제지가 없어요. 선생님께 받은 코드를 위에 입력해 보세요.")
+        return
+
+    cur_id = st.session_state.get("current_shared_ws")
+    if not any(s["worksheet_id"] == cur_id for s in subs):
+        cur_id = subs[0]["worksheet_id"]
+        st.session_state["current_shared_ws"] = cur_id
+
+    section("내가 받은 문제지", small=True)
+    with st.container(horizontal=True, gap="xsmall"):
+        for s in subs:
+            state = "cur" if s["worksheet_id"] == cur_id else "done" if s["submitted_at"] else "todo"
+            suffix = f" ({s['mc_correct']}/{s['mc_total']})" if s["submitted_at"] and s["mc_total"] else (" (완료)" if s["submitted_at"] else " (풀이 전)")
+            label = f"{s['subject']} · {s['unit_range']}{suffix}"
+            if st.button(label, key=f"pill_{state}_sh_{s['worksheet_id']}"):
+                st.session_state["current_shared_ws"] = s["worksheet_id"]
+                st.session_state["retake_shared_ws"] = None
+                st.rerun()
+
+    sub = next(s for s in subs if s["worksheet_id"] == cur_id)
+    section(f"{sub['subject']} · {sub['unit_range']} ({sub['teacher_name']} 선생님)")
+    if not sub["submitted_at"] or st.session_state.get("retake_shared_ws") == cur_id:
+        _render_shared_solve_form(user, sub)
+    else:
+        _render_shared_results(user, sub)
+
+
 def render(user, menu):
-    {"새 풀이": page_upload, "풀이 중인 문제": page_solve, "내 풀이 기록": page_history}[menu](user)
+    {"새 풀이": page_upload, "공유 문제지": page_shared,
+     "풀이 중인 문제": page_solve, "내 풀이 기록": page_history}[menu](user)

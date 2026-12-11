@@ -116,7 +116,10 @@ def main():
         counts = {"내 문제지": len(db.list_worksheets(user["id"]))}
         teacher.render(user, sidebar(user, teacher.MENUS, counts))
     else:
-        counts = {"내 풀이 기록": len(db.list_records(user["id"]))}
+        counts = {
+            "공유 문제지": len(db.list_student_submissions(user["id"])),
+            "내 풀이 기록": len(db.list_records(user["id"])),
+        }
         student.render(user, sidebar(user, student.MENUS, counts))
 
 
